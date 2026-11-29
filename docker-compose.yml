@@ -43,6 +43,9 @@ services:
       # Behind the Traefik pair, which terminates HTTPS
       FORCE_HTTPS: ${FORCE_HTTPS:-true}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/London}
+      # Laravel defaults to debug: every device telemetry update was logged (to stderr, which
+      # journald stores at error priority), ~2,300 lines a day of noise. info keeps real events.
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       PHP_OPCACHE_ENABLE: "1"
       DB_DATABASE: database/storage/database.sqlite
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-1}

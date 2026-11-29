@@ -5,7 +5,9 @@ set -eu
 BASEDIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$BASEDIR"
 [ -f .env ] || { echo "update: create .env from example.env first" >&2; exit 1; }
-env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+# The last NAME= line in .env, without surrounding double quotes (example.env
+# quotes values with spaces, as dotenv-linter requires).
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1 | sed 's/^"\(.*\)"$/\1/'; }
 
 # sh has already parsed this script, so changes the pull brings to it would
 # only take effect on the next run. Re-run the freshly pulled copy once.
