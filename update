@@ -35,7 +35,7 @@ docker compose pull && docker compose up -d
 # inside its mem_limit (hundreds of PIDs, constant cgroup OOM kills) within
 # hours; a restart every 6 hours keeps it healthy until the leak is fixed.
 units_changed=""
-for unit in larapaper-restart.service larapaper-restart.timer; do
+for unit in larapaper-restart.service larapaper-restart.timer     larapaper-firmware-autoupdate.service larapaper-firmware-autoupdate.timer; do
     if ! cmp -s "systemd/$unit" "/etc/systemd/system/$unit"; then
         install -m 644 "systemd/$unit" "/etc/systemd/system/$unit"
         units_changed=1
@@ -43,6 +43,12 @@ for unit in larapaper-restart.service larapaper-restart.timer; do
 done
 [ -z "$units_changed" ] || systemctl daemon-reload
 systemctl enable --now larapaper-restart.timer >/dev/null 2>&1
+
+# LaraPaper records new firmware daily but never assigns it to a device; this timer does
+# (see README.md, "Firmware updates"). The service pipes the script into the container.
+firmware_script=/usr/local/lib/credfeto-trmnl/firmware-autoupdate.php
+cmp -s larapaper/firmware-autoupdate.php "$firmware_script"     || install -D -m 644 larapaper/firmware-autoupdate.php "$firmware_script"
+systemctl enable --now larapaper-firmware-autoupdate.timer >/dev/null 2>&1
 
 # Egress lockdown (firewalld policies); observation mode unless
 # TRMNL_FIREWALL_ENFORCE=true in .env. Runs after the containers exist,

@@ -1,0 +1,10 @@
+[Unit]
+Description=Assign the latest TRMNL firmware to devices running an older version
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# docker exec fails (so the unit fails) when the larapaper container is not running.
+StandardInput=file:/usr/local/lib/credfeto-trmnl/firmware-autoupdate.php
+ExecStart=/usr/bin/docker exec -i -w /var/www/html larapaper php
