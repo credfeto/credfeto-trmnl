@@ -20,6 +20,22 @@ Open `APP_URL`, create the admin account, then set `REGISTRATION_ENABLED=0` and 
 3. Pick your WiFi and connect; approve/auto-join the device in LaraPaper.
 4. On a TRMNL OG, turn off automatic firmware updates afterwards.
 
+## Firmware updates
+
+LaraPaper checks for new TRMNL firmware once a day but never gives it to a device on its own.
+`larapaper-firmware-autoupdate.timer` (installed by `./update`, daily at about 05:17) does that:
+for each device it takes the newest firmware LaraPaper knows for the device's model, downloads
+it into LaraPaper's storage (the device cannot reach TRMNL's CDN) and assigns it, which is what
+Devices > Update Firmware does. It never downgrades, and it leaves alone a device that is already
+current, has an update assigned, or has not reported its version yet. The device installs the
+update on its next check-in and clears the assignment itself.
+
+```sh
+sudo systemctl start larapaper-firmware-autoupdate.service   # run it now
+journalctl -u larapaper-firmware-autoupdate.service          # one line per device
+sudo systemctl disable --now larapaper-firmware-autoupdate.timer   # turn it off
+```
+
 ## Notes
 
 - Published through the Traefik pair as `trmnl.markridgwell.com` and `trmnl-assets.markridgwell.com` (internal only).
@@ -32,10 +48,10 @@ Ingress is the firewalld rich rules above: larapaper and trmnl-assets use host n
 
 `update` also runs `firewall/configure`, which locks egress down with one nftables table, `inet trm_egress`, built and loaded by `firewall/egress`:
 
-| Chain               | Traffic                     | Allowed                                                                                                                                                                       |
-|---------------------|-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `host_out`          | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies (Home Assistant, the asset mirror), journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, trmnl.com (`./mirror-assets`, LaraPaper's firmware and device model checks), the firmware images on S3, chaotic-aur, pkgstats, the Arch WKD, ICMP |
-| `docker_fwd`        | containers -> outside world | DNS, HTTPS to the proxies, ghcr.io, Docker Hub and Cloudflare (Watchtower)                                                                                                    |
+| Chain        | Traffic                     | Allowed                                                                                                                                                                                                                                                                                                                                |
+|--------------|-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `host_out`   | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies (Home Assistant, the asset mirror), journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, trmnl.com (`./mirror-assets`, LaraPaper's firmware and device model checks), the firmware images on S3, chaotic-aur, pkgstats, the Arch WKD, ICMP |
+| `docker_fwd` | containers -> outside world | DNS, HTTPS to the proxies, ghcr.io, Docker Hub and Cloudflare (Watchtower)                                                                                                                                                                                                                                                             |
 
 Because LaraPaper runs on the host network, its plugin fetches are host egress: a polling plugin whose URL is not behind the proxies needs a rule in `firewall/configure`.
 
@@ -43,8 +59,8 @@ The whole table, address sets included, is replaced in a single `nft -f` transac
 
 Two timers keep it current:
 
-* `trmnl-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
-* `trmnl-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container changes still wait for `update`.
+- `trmnl-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
+- `trmnl-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container changes still wait for `update`.
 
 The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 

@@ -15,6 +15,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Host egress firewall is one atomically loaded nftables table (`inet trm_egress`), not firewalld
 - Host egress lockdown (`firewall/configure`, `trmnl-firewall-sync.timer`), observation mode first
 ### Added
+- Daily timer assigns the latest TRMNL firmware to out-of-date devices (local download)
 ### Fixed
 - LaraPaper logs at info, not debug: device telemetry no longer floods the journal at error level
 - The egress script takes a lock and uses a unique temp file, so concurrent runs no longer fail

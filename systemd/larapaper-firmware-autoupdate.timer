@@ -1,0 +1,10 @@
+[Unit]
+Description=Update TRMNL device firmware daily, after LaraPaper's daily firmware poll
+
+[Timer]
+OnCalendar=*-*-* 05:17:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
