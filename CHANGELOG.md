@@ -23,6 +23,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Disabled core dumps for larapaper (`ulimits: core: 0`) so chromium crashes can't fill the disk
 ### Changed
 - All containers use `restart: always`, so containers always come back after a reboot
+- SDK - Updated DotNet SDK to 11.0.101
 ### Deprecated
 ### Removed
 ### Deployment Changes
