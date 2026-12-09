@@ -10,6 +10,19 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 
 ## [Unreleased]
 ### Security
+### Added
+### Fixed
+### Changed
+### Deprecated
+### Removed
+### Deployment Changes
+
+<!--
+Releases that have at least been deployed to staging, BUT NOT necessarily released to live.  Changes should be moved from [Unreleased] into here as they are merged into the appropriate release branch
+-->
+
+## [0.0.2] - 2026-12-09
+### Security
 - Firewall: the proxies' Servers VLAN addresses are no longer allowed; now DMZ VLAN only
 - Firewall: the proxies' DMZ VLAN addresses are allowed, so proxy-01/02 can move one at a time
 - Host egress firewall is one atomically loaded nftables table (`inet trm_egress`), not firewalld
@@ -24,13 +37,6 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Changed
 - All containers use `restart: always`, so containers always come back after a reboot
 - SDK - Updated DotNet SDK to 11.0.101
-### Deprecated
-### Removed
-### Deployment Changes
-
-<!--
-Releases that have at least been deployed to staging, BUT NOT necessarily released to live.  Changes should be moved from [Unreleased] into here as they are merged into the appropriate release branch
--->
 
 ## [0.0.1] - 2026-11-15
 ### Added
