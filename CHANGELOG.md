@@ -13,6 +13,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Added
 ### Fixed
 ### Changed
+- Use shared commit action instead of git-auto-commit-action in update-egress-ranges workflow
 ### Deprecated
 ### Removed
 ### Deployment Changes
