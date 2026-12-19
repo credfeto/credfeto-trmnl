@@ -40,6 +40,7 @@ sudo systemctl disable --now larapaper-firmware-autoupdate.timer   # turn it off
 
 - Published through the Traefik pair as `trmnl.markridgwell.com` and `trmnl-assets.markridgwell.com` (internal only).
 - Host networking: firewalld rich rules (added by `./update`) let only the Traefik hosts reach the ports.
+- LaraPaper trusts the same Traefik hosts as proxies (`TRUSTED_PROXIES`, comma-separated, never `*`), so the login and device rate limiters and the logs see the real client IP.
 - `./mirror-assets [version]` refreshes the asset mirror; `TRMNL_FRAMEWORK_VERSION` must match.
 
 ## Host firewall
