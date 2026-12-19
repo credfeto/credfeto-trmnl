@@ -49,6 +49,9 @@ services:
       # The Traefik pair, so $request->ip() (login/device rate limiters, logs) is the real
       # client, not a proxy. Same four addresses as ALLOWED_SOURCES, comma-separated. Never "*".
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-192.168.140.250,192.168.140.251,2a02:8010:61d5:140::250,2a02:8010:61d5:140::251}
+      # Passkey (WebAuthn) sign-in through Fortify. The relying party comes from APP_URL, so
+      # passkeys are registered and used via that URL. false hides the passkey UI and routes.
+      PASSKEYS_ENABLED: ${PASSKEYS_ENABLED:-true}
       PHP_OPCACHE_ENABLE: "1"
       DB_DATABASE: database/storage/database.sqlite
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-1}
