@@ -10,6 +10,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 
 ## [Unreleased]
 ### Security
+- LaraPaper trusts the Traefik proxies, so login throttling keys on the real client IP (#16)
 ### Added
 ### Fixed
 ### Changed

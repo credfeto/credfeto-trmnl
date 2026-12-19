@@ -46,6 +46,9 @@ services:
       # Laravel defaults to debug: every device telemetry update was logged (to stderr, which
       # journald stores at error priority), ~2,300 lines a day of noise. info keeps real events.
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The Traefik pair, so $request->ip() (login/device rate limiters, logs) is the real
+      # client, not a proxy. Same four addresses as ALLOWED_SOURCES, comma-separated. Never "*".
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-192.168.140.250,192.168.140.251,2a02:8010:61d5:140::250,2a02:8010:61d5:140::251}
       PHP_OPCACHE_ENABLE: "1"
       DB_DATABASE: database/storage/database.sqlite
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-1}
