@@ -36,6 +36,34 @@ journalctl -u larapaper-firmware-autoupdate.service          # one line per devi
 sudo systemctl disable --now larapaper-firmware-autoupdate.timer   # turn it off
 ```
 
+## Scheduled updates
+
+`update` installs and enables `trmnl-update.timer`, which runs `update` as root through `trmnl-update.service` once an hour, at a fixed minute with no random delay. Nothing else updates the containers.
+
+Each run:
+
+1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
+2. When run by hand, or when the pull brought new commits, refreshes the asset mirror and opens the ports in firewalld.
+3. Pulls the images (`docker compose pull`) and runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed, then removes dangling images (`docker image prune -f`). A run with nothing new recreates nothing.
+4. When run by hand, or when the pull brought new commits, installs the LaraPaper timers and runs `firewall/configure`.
+5. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
+
+A manual `update` and the timer both hold `/run/trmnl-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while a manual one is active is skipped. As root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
+
+| Variable        | Required | Default                               | Description                                                          |
+|-----------------|----------|---------------------------------------|----------------------------------------------------------------------|
+| `UPDATE_MINUTE` | No       | minute of `WATCHTOWER_SCHEDULE`, `47` | Minute past each hour (`0`-`59`) at which `trmnl-update.timer` runs. |
+
+When `UPDATE_MINUTE` is unset, the minute comes from the minute field of an old `WATCHTOWER_SCHEDULE` still in `.env` (`0 47 * * * *` or `47 * * * *` gives minute `47`), so the host keeps its old Watchtower slot without an `.env` edit; with neither set, the timer runs at minute `47`, the old Watchtower default. After changing `UPDATE_MINUTE`, run `./update` to apply it.
+
+To update by hand and check the timer:
+
+```bash
+sudo ./update
+systemctl list-timers trmnl-update.timer
+journalctl -u trmnl-update.service --since -1d
+```
+
 ## Notes
 
 - Published through the Traefik pair as `trmnl.markridgwell.com` and `trmnl-assets.markridgwell.com` (internal only).
@@ -48,12 +76,12 @@ sudo systemctl disable --now larapaper-firmware-autoupdate.timer   # turn it off
 
 Ingress is the firewalld rich rules above: larapaper and trmnl-assets use host networking, so their ports are ordinary host ports that firewalld filters (only `ALLOWED_SOURCES`, the Traefik hosts). The device reaches LaraPaper through `trmnl.markridgwell.com`, never directly.
 
-`update` also runs `firewall/configure`, which locks egress down with one nftables table, `inet trm_egress`, built and loaded by `firewall/egress`:
+`update` (on a manual run, or when the pull brought new commits) also runs `firewall/configure`, which locks egress down with one nftables table, `inet trm_egress`, built and loaded by `firewall/egress`:
 
 | Chain        | Traffic                     | Allowed                                                                                                                                                                                                                                                                                                                                |
 |--------------|-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `host_out`   | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies (Home Assistant, the asset mirror), journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, trmnl.com (`./mirror-assets`, LaraPaper's firmware and device model checks), the firmware images on S3, chaotic-aur, pkgstats, the Arch WKD, ICMP |
-| `docker_fwd` | containers -> outside world | DNS, HTTPS to the proxies, ghcr.io, Docker Hub and Cloudflare (Watchtower)                                                                                                                                                                                                                                                             |
+| `docker_fwd` | containers -> outside world | DNS, HTTPS to the proxies, ghcr.io, Docker Hub and Cloudflare                                                                                                                                                                                                                                                                          |
 
 Because LaraPaper runs on the host network, its plugin fetches are host egress: a polling plugin whose URL is not behind the proxies needs a rule in `firewall/configure`.
 
@@ -62,7 +90,7 @@ The whole table, address sets included, is replaced in a single `nft -f` transac
 Two timers keep it current:
 
 - `trmnl-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
-- `trmnl-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container changes still wait for `update`.
+- `trmnl-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container and compose changes are applied by `trmnl-update.timer` (see [Scheduled updates](#scheduled-updates)).
 
 The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 

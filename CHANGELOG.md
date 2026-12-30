@@ -16,6 +16,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Fixed
 ### Changed
 - Use shared commit action instead of git-auto-commit-action in update-egress-ranges workflow
+- Replaced Watchtower with trmnl-update.timer, an hourly ./update at UPDATE_MINUTE (#23)
 ### Deprecated
 ### Removed
 ### Deployment Changes

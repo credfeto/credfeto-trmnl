@@ -1,57 +1,294 @@
-#! /bin/sh
-# Pull the repo, refresh the asset mirror, open the ports in firewalld to
-# ALLOWED_SOURCES and (re)start the stack. Run as root from the checkout.
+#!/bin/sh
+
+# Brings the TRMNL stack up to date with this repo and its images: pulls the
+# checkout (re-running itself once if that changed it), then pulls the images
+# and recreates only the containers whose image or config changed.
+#
+# Run it by hand as root or as a user with sudo. trmnl-update.timer runs it as
+# root every hour at UPDATE_MINUTE (see README.md, "Scheduled updates"); this
+# script installs and enables that timer itself. A manual run and the timer
+# never overlap: both hold /run/trmnl-update.lock.
+#
+# A manual run, or any run that pulled new commits, also sets up the host:
+# refreshes the asset mirror, opens the ports in firewalld to ALLOWED_SOURCES,
+# installs the LaraPaper units and runs firewall/configure. A run from the
+# timer with nothing new only pulls images, finds nothing to do and exits 0.
+# Any failure exits non-zero, so a failed scheduled run shows in
+# `systemctl --failed`.
+
 set -eu
-BASEDIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-cd "$BASEDIR"
-[ -f .env ] || { echo "update: create .env from example.env first" >&2; exit 1; }
-# The last NAME= line in .env, without surrounding double quotes (example.env
-# quotes values with spaces, as dotenv-linter requires).
-env_value() { sed -n "s/^$1=//p" .env | tail -n 1 | sed 's/^"\(.*\)"$/\1/'; }
 
-# sh has already parsed this script, so changes the pull brings to it would
-# only take effect on the next run. Re-run the freshly pulled copy once.
-if [ "${UPDATE_ALREADY_PULLED:-}" != "1" ]; then
-    git pull --ff-only
-    UPDATE_ALREADY_PULLED=1 exec "$(readlink -f "$0")" "$@"
-fi
-./mirror-assets || echo "update: asset mirror refresh failed, keeping the existing copy" >&2
-[ -f "assets/css/$(env_value TRMNL_FRAMEWORK_VERSION)/plugins.css" ] || { echo "update: no asset mirror" >&2; exit 1; }
+die() {
+    printf '\nERROR: %s\n' "$*" >&2
+    exit 1
+}
 
-firewall-cmd --state >/dev/null 2>&1 || { echo "update: firewalld is not running" >&2; exit 1; }
-for port in $(env_value APP_PORT) $(env_value ASSETS_PORT); do
-    for src in $(env_value ALLOWED_SOURCES); do
-        case "$src" in *:*) family=ipv6 ;; *) family=ipv4 ;; esac
-        rule="rule family=\"$family\" source address=\"$src\" port port=\"$port\" protocol=\"tcp\" accept"
-        firewall-cmd --permanent --query-rich-rule="$rule" >/dev/null 2>&1 \
-            || firewall-cmd --permanent --add-rich-rule="$rule" >/dev/null
-    done
-done
-firewall-cmd --reload >/dev/null
+success() {
+    printf '\nOK: %s\n' "$*"
+}
 
-docker compose pull && docker compose up -d
+info() {
+    printf '\nINFO: %s\n' "$*"
+}
 
-# larapaper's chromium renderer leaks processes and memory until it thrashes
-# inside its mem_limit (hundreds of PIDs, constant cgroup OOM kills) within
-# hours; a restart every 6 hours keeps it healthy until the leak is fixed.
-units_changed=""
-for unit in larapaper-restart.service larapaper-restart.timer     larapaper-firmware-autoupdate.service larapaper-firmware-autoupdate.timer; do
-    if ! cmp -s "systemd/$unit" "/etc/systemd/system/$unit"; then
-        install -m 644 "systemd/$unit" "/etc/systemd/system/$unit"
-        units_changed=1
+is_root() {
+    [ "$(id -u)" -eq 0 ]
+}
+
+# Root (the timer) runs commands directly; anyone else goes through sudo.
+as_root() {
+    if is_root; then
+        "$@"
+    else
+        sudo "$@"
     fi
-done
-[ -z "$units_changed" ] || systemctl daemon-reload
-systemctl enable --now larapaper-restart.timer >/dev/null 2>&1
+}
 
-# LaraPaper records new firmware daily but never assigns it to a device; this timer does
-# (see README.md, "Firmware updates"). The service pipes the script into the container.
-firmware_script=/usr/local/lib/credfeto-trmnl/firmware-autoupdate.php
-cmp -s larapaper/firmware-autoupdate.php "$firmware_script"     || install -D -m 644 larapaper/firmware-autoupdate.php "$firmware_script"
-systemctl enable --now larapaper-firmware-autoupdate.timer >/dev/null 2>&1
+# The last assignment of $1 in .env, trimmed and without surrounding quotes.
+env_value() {
+    grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" 2>/dev/null | tail -n 1 | cut -d= -f2- |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 
-# Egress lockdown (firewalld policies); observation mode unless
-# TRMNL_FIREWALL_ENFORCE=true in .env. Runs after the containers exist,
-# because Docker creates the docker zone the policies refer to. See README.md,
-# "Host firewall".
-"$BASEDIR/firewall/configure"
+# Prints the minute (00-59) trmnl-update.timer fires at: UPDATE_MINUTE, else the
+# minute field of the host's old WATCHTOWER_SCHEDULE (a 6-field cron with
+# seconds, "0 17 * * * *", or a 5-field one, "17 * * * *"), so a host keeps its
+# old slot without an .env edit; else DEFAULT_UPDATE_MINUTE.
+update_minute() {
+    minute="$(env_value UPDATE_MINUTE)"
+    source_name="UPDATE_MINUTE"
+
+    if [ -z "${minute}" ]; then
+        schedule="$(env_value WATCHTOWER_SCHEDULE)"
+        source_name="WATCHTOWER_SCHEDULE"
+
+        # The fields hold '*', which must not glob.
+        set -f
+        # shellcheck disable=SC2086 # intentional word splitting into the cron fields
+        set -- ${schedule}
+        set +f
+
+        case "$#" in
+            6) minute="$2" ;;
+            5) minute="$1" ;;
+            0) minute="" ;;
+            *) die "WATCHTOWER_SCHEDULE in ${ENV_FILE} is not a 5 or 6 field cron expression - set UPDATE_MINUTE" ;;
+        esac
+    fi
+
+    if [ -z "${minute}" ]; then
+        minute="${DEFAULT_UPDATE_MINUTE}"
+        source_name="the default"
+    fi
+
+    case "${minute}" in
+        [0-9]) minute="0${minute}" ;;
+        [0-5][0-9]) ;;
+        *) die "The update minute from ${source_name} is '${minute}', not a single minute 0-59 - set UPDATE_MINUTE in ${ENV_FILE}" ;;
+    esac
+
+    printf '%s\n' "${minute}"
+}
+
+# Runs git in the checkout. As root, git runs as the checkout's owner, so a
+# scheduled pull neither trips git's safe.directory ownership check nor leaves
+# root-owned files in .git that a later pull by that user could not replace.
+repo_git() {
+    if is_root && [ "${REPO_OWNER}" != "root" ]; then
+        command -v runuser >/dev/null 2>&1 || die "runuser is required to run git as ${REPO_OWNER}"
+        owner_home="$(getent passwd "${REPO_OWNER}" | cut -d: -f6)"
+        [ -n "${owner_home}" ] || die "Could not find the home directory of ${REPO_OWNER}"
+        runuser -u "${REPO_OWNER}" -- env HOME="${owner_home}" git -C "${BASEDIR}" "$@"
+    else
+        git -C "${BASEDIR}" "$@"
+    fi
+}
+
+# Installs a unit file when it differs from the installed one. Prints its name
+# when it changed.
+install_unit() {
+    source_file="$1"
+    unit="$2"
+    target="${SYSTEMD_DIR}/${unit}"
+
+    if [ -f "${target}" ] && cmp -s "${source_file}" "${target}"; then
+        return
+    fi
+
+    as_root install -m 644 "${source_file}" "${target}" || die "Failed to install ${target}"
+    printf '%s\n' "${unit}"
+}
+
+ensure_update_timer() {
+    minute="$(update_minute)"
+
+    as_root ln -sfn "${SELF}" "${UPDATE_LINK}" || die "Failed to link ${UPDATE_LINK}"
+
+    timer_tmp="$(mktemp "${TMPDIR:-/tmp}/trmnl-update.timer.XXXXXX")" || die "Failed to create a temporary file"
+    trap 'rm -f "${timer_tmp}"' EXIT HUP INT TERM
+    sed -e "s|@UPDATE_MINUTE@|${minute}|g" "${BASEDIR}/systemd/trmnl-update.timer" > "${timer_tmp}" ||
+        die "Failed to render trmnl-update.timer"
+
+    changed="$(install_unit "${BASEDIR}/systemd/trmnl-update.service" trmnl-update.service)"
+    changed="${changed}$(install_unit "${timer_tmp}" trmnl-update.timer)"
+
+    rm -f "${timer_tmp}"
+    trap - EXIT HUP INT TERM
+
+    if [ -n "${changed}" ]; then
+        info "Installing trmnl-update.timer (hourly at minute ${minute})"
+        as_root systemctl daemon-reload || die "Failed to reload systemd"
+        as_root systemctl enable trmnl-update.timer >/dev/null 2>&1 || die "Failed to enable trmnl-update.timer"
+        # Restarting the timer leaves a running trmnl-update.service alone.
+        as_root systemctl restart trmnl-update.timer || die "Failed to start trmnl-update.timer"
+        return
+    fi
+
+    as_root systemctl is-enabled --quiet trmnl-update.timer ||
+        as_root systemctl enable trmnl-update.timer >/dev/null 2>&1 || die "Failed to enable trmnl-update.timer"
+    as_root systemctl is-active --quiet trmnl-update.timer ||
+        as_root systemctl start trmnl-update.timer || die "Failed to start trmnl-update.timer"
+}
+
+# Refreshes the asset mirror; a failed refresh keeps the existing copy.
+refresh_assets() {
+    info "Refreshing the asset mirror"
+    as_root "${BASEDIR}/mirror-assets" || info "Asset mirror refresh failed, keeping the existing copy"
+}
+
+# Opens APP_PORT and ASSETS_PORT in firewalld to ALLOWED_SOURCES only.
+configure_ingress() {
+    as_root firewall-cmd --state >/dev/null 2>&1 || die "firewalld is not running"
+
+    info "Opening the app and assets ports to ALLOWED_SOURCES"
+    for port in $(env_value APP_PORT) $(env_value ASSETS_PORT); do
+        for src in $(env_value ALLOWED_SOURCES); do
+            case "$src" in *:*) family=ipv6 ;; *) family=ipv4 ;; esac
+            rule="rule family=\"$family\" source address=\"$src\" port port=\"$port\" protocol=\"tcp\" accept"
+            as_root firewall-cmd --permanent --query-rich-rule="$rule" >/dev/null 2>&1 ||
+                as_root firewall-cmd --permanent --add-rich-rule="$rule" >/dev/null ||
+                die "Failed to add the firewalld rule for ${src} to port ${port}"
+        done
+    done
+    as_root firewall-cmd --reload >/dev/null || die "Failed to reload firewalld"
+}
+
+# The LaraPaper units and the host egress firewall. Runs after the containers
+# exist, because Docker creates the docker zone the firewall refers to.
+configure_host() {
+    # larapaper's chromium renderer leaks processes and memory until it thrashes
+    # inside its mem_limit (hundreds of PIDs, constant cgroup OOM kills) within
+    # hours; a restart every 6 hours keeps it healthy until the leak is fixed.
+    units_changed=""
+    for unit in larapaper-restart.service larapaper-restart.timer larapaper-firmware-autoupdate.service larapaper-firmware-autoupdate.timer; do
+        if ! cmp -s "systemd/$unit" "${SYSTEMD_DIR}/$unit"; then
+            as_root install -m 644 "systemd/$unit" "${SYSTEMD_DIR}/$unit" || die "Failed to install $unit"
+            units_changed=1
+        fi
+    done
+    [ -z "$units_changed" ] || as_root systemctl daemon-reload || die "Failed to reload systemd"
+    as_root systemctl enable --now larapaper-restart.timer >/dev/null 2>&1 || die "Failed to start larapaper-restart.timer"
+
+    # LaraPaper records new firmware daily but never assigns it to a device; this timer does
+    # (see README.md, "Firmware updates"). The service pipes the script into the container.
+    firmware_script=/usr/local/lib/credfeto-trmnl/firmware-autoupdate.php
+    cmp -s larapaper/firmware-autoupdate.php "$firmware_script" ||
+        as_root install -D -m 644 larapaper/firmware-autoupdate.php "$firmware_script" ||
+        die "Failed to install $firmware_script"
+    as_root systemctl enable --now larapaper-firmware-autoupdate.timer >/dev/null 2>&1 ||
+        die "Failed to start larapaper-firmware-autoupdate.timer"
+
+    # Egress lockdown (nftables); observation mode unless
+    # TRMNL_FIREWALL_ENFORCE=true in .env. See README.md, "Host firewall".
+    # firewall/configure reads the checkout's HEAD with git as root, so trust
+    # the checkout for that call even when another user owns it.
+    info "Configuring the host firewall"
+    as_root env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="${BASEDIR}" \
+        "${BASEDIR}/firewall/configure" || die "Failed to configure the host firewall"
+}
+
+SELF="$(readlink -f "$0")"
+BASEDIR="$(dirname "${SELF}")"
+ENV_FILE="${BASEDIR}/.env"
+# Keep in sync with systemd/trmnl-update.service.
+LOCK_FILE="/run/trmnl-update.lock"
+UPDATE_LINK="/usr/local/sbin/trmnl-update"
+SYSTEMD_DIR="/etc/systemd/system"
+# The old watchtower default (0 47 * * * *), for a host whose .env never set it.
+DEFAULT_UPDATE_MINUTE="47"
+
+# --- One run at a time. trmnl-update.service takes the lock itself and sets
+# TRMNL_UPDATE_LOCKED; a manual run takes it here and runs this script again
+# under it.
+if [ "${TRMNL_UPDATE_LOCKED:-}" != "1" ]; then
+    command -v flock >/dev/null 2>&1 || die "flock is required"
+
+    if ! is_root; then
+        # Only root can create files in /run; anyone can lock an existing one.
+        command -v sudo >/dev/null 2>&1 || die "sudo is required"
+        sudo touch "${LOCK_FILE}" || die "Failed to create ${LOCK_FILE}"
+    fi
+
+    lock_status=0
+    TRMNL_UPDATE_LOCKED=1 flock -n -E 75 "${LOCK_FILE}" "${SELF}" "$@" || lock_status=$?
+    [ "${lock_status}" -ne 75 ] || die "Another update is already running (${LOCK_FILE} is locked)"
+    exit "${lock_status}"
+fi
+
+info "Script dir: ${BASEDIR}"
+
+cd "${BASEDIR}" || die "Could not change to ${BASEDIR}"
+
+command -v git >/dev/null 2>&1 || die "git is required"
+command -v docker >/dev/null 2>&1 || die "docker is required"
+is_root || command -v sudo >/dev/null 2>&1 || die "sudo is required"
+
+REPO_OWNER="$(stat -c %U "${BASEDIR}/.git")" || die "Could not find the owner of ${BASEDIR}/.git"
+
+# --- Pull the checkout; a run that changed it re-runs itself once, so the
+# rest of the run is the new script.
+if [ "${TRMNL_UPDATE_PULLED:-}" != "1" ]; then
+    info "Updating repo"
+    before="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+    repo_git pull --ff-only --quiet || die "Failed to pull latest changes"
+    after="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+
+    if [ "${before}" != "${after}" ]; then
+        info "Repo updated from ${before} to ${after}; re-running the new ./update"
+        exec env TRMNL_UPDATE_PULLED=1 TRMNL_UPDATE_CHANGED=1 "${SELF}" "$@"
+    fi
+fi
+
+# Fail before changing anything when the timer's minute is invalid.
+update_minute >/dev/null || exit 1
+
+[ -f "${ENV_FILE}" ] || die "Create .env from example.env first"
+
+# --- Host setup runs on a manual run or when the repo changed; a scheduled
+# run with no new commits skips it (no asset download, no firewalld reload).
+host_setup=""
+if [ "${TRMNL_UPDATE_CHANGED:-}" = "1" ] || [ "${TRMNL_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    host_setup=1
+fi
+
+[ -z "${host_setup}" ] || refresh_assets
+[ -f "assets/css/$(env_value TRMNL_FRAMEWORK_VERSION)/plugins.css" ] || die "No asset mirror - run ./mirror-assets"
+[ -z "${host_setup}" ] || configure_ingress
+
+# --- Bring the stack up to date: up -d recreates only the containers whose
+# image or config changed, and --remove-orphans removes containers of services
+# no longer in docker-compose.yml (the old watchtower).
+info "Updating docker"
+as_root docker compose pull --quiet || die "Failed to pull docker images"
+as_root docker compose up -d --remove-orphans || die "Failed to start docker compose services"
+
+# A pull that moves a tag leaves the previous image dangling once up -d
+# recreates the container. Prune only dangling images (no -a), so nothing in
+# use and nothing tagged is removed.
+as_root docker image prune -f >/dev/null || die "Failed to prune dangling docker images"
+
+[ -z "${host_setup}" ] || configure_host
+
+ensure_update_timer
+
+success "Update complete"

@@ -10,17 +10,6 @@
 name: credfeto-trmnl
 
 services:
-  watchtower:
-    image: nickfedor/watchtower:latest
-    container_name: watchtower
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    restart: always
-    environment:
-      WATCHTOWER_NOTIFICATIONS_HOSTNAME: trmnl
-      WATCHTOWER_CLEANUP: "true"
-      WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE:-0 47 * * * *}"
-
   larapaper:
     image: ghcr.io/usetrmnl/larapaper:${LARAPAPER_TAG:-latest}
     container_name: larapaper
