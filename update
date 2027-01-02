@@ -210,7 +210,7 @@ configure_host() {
 SELF="$(readlink -f "$0")"
 BASEDIR="$(dirname "${SELF}")"
 ENV_FILE="${BASEDIR}/.env"
-# Keep in sync with systemd/trmnl-update.service.
+# Keep in sync with systemd/trmnl-update.service and firewall/sync.
 LOCK_FILE="/run/trmnl-update.lock"
 UPDATE_LINK="/usr/local/sbin/trmnl-update"
 SYSTEMD_DIR="/etc/systemd/system"

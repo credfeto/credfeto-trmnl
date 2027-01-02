@@ -14,6 +14,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - LaraPaper trusts the Traefik proxies, so login throttling keys on the real client IP (#16)
 ### Added
 ### Fixed
+- trmnl-firewall-sync and trmnl-update share the update lock, so their pulls never race (#25)
 ### Changed
 - Use shared commit action instead of git-auto-commit-action in update-egress-ranges workflow
 - Replaced Watchtower with trmnl-update.timer, an hourly ./update at UPDATE_MINUTE (#23)
